@@ -41,21 +41,21 @@ from playground.dcubot import mujoco_infer
 from playground.dcubot.mujoco_infer import MjInfer
 from playground.dcubot.symmetry import SymmetricPolicy
 
-FIG_WIDTH_IN = 3.4
+FIG_WIDTH_IN = 3.15  # 8cm
+FIG_MAX_HEIGHT_IN = 1.18  # 3cm
 FONT_SIZE = 9
 DPI = 300
 FOOT_STYLE = {
     "left": dict(edgecolor="tab:red", facecolor="none", linewidth=1.0),
     "right": dict(edgecolor="tab:blue", facecolor="none", linewidth=1.0),
 }
-
-
-def foot_rect_size(model, geom_name):
-    """(length, width) in meters from the collision geom's own local AABB
-    half-extents -- not hardcoded, so it tracks the actual foot mesh."""
-    gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, geom_name)
-    half = model.geom_aabb[gid][3:6]
-    return 2 * float(half[0]), 2 * float(half[1])
+# User-measured physical foot sole dimensions (length x width), NOT the
+# collision geom's AABB -- that gave ~55x48mm, because the geom's local
+# x/y axes don't line up with the sole's true long/short axes (the mesh's
+# own frame, inherited as-is from the CAD export). Override with
+# --foot_length/--foot_width if the robot's feet change.
+FOOT_LENGTH_M = 0.104
+FOOT_WIDTH_M = 0.047
 
 
 def run_rollout(onnx_path, model_path, symmetric_trained, fix_neck, vx, duration):
@@ -109,31 +109,25 @@ def run_rollout(onnx_path, model_path, symmetric_trained, fix_neck, vx, duration
     return np.array(com_xyz), footsteps, infer.model
 
 
-def plot_topview(ax, com_xyz, footsteps, model):
+def plot_topview(ax, com_xyz, footsteps, foot_length, foot_width):
     ax.plot(com_xyz[:, 0], com_xyz[:, 1], color="black", linewidth=1.0, label="CoM", zorder=2)
-    sizes = {
-        "left": foot_rect_size(model, "left_foot_collision"),
-        "right": foot_rect_size(model, "right_foot_collision"),
-    }
     seen = set()
     for foot, x, y, yaw in footsteps:
-        length, width = sizes[foot]
         label = foot if foot not in seen else None
         seen.add(foot)
-        rect = Rectangle((-length / 2, -width / 2), length, width, **FOOT_STYLE[foot], label=label, zorder=1)
+        rect = Rectangle((-foot_length / 2, -foot_width / 2), foot_length, foot_width,
+                          **FOOT_STYLE[foot], label=label, zorder=1)
         t = Affine2D().rotate(yaw).translate(x, y) + ax.transData
         rect.set_transform(t)
         ax.add_patch(rect)
-    ax.set_xlabel("x (m)", fontsize=FONT_SIZE)
-    ax.set_ylabel("y (m)", fontsize=FONT_SIZE)
+    ax.set_xlabel("x (m)", fontsize=FONT_SIZE, labelpad=1)
+    ax.set_ylabel("y (m)", fontsize=FONT_SIZE, labelpad=1)
     ax.set_aspect("equal")
-    ax.tick_params(labelsize=FONT_SIZE)
-    ax.set_title("Simulation", fontsize=FONT_SIZE)
-    # Legend is added in main() via fig.legend(), in figure (not axes)
-    # fraction -- set_aspect("equal") on this long/narrow data shrinks the
-    # Axes' own box height a lot, so an axes-fraction bbox_to_anchor here
-    # ends up only a few points below the box: about the same absolute
-    # distance as the xlabel's own fixed offset, so they'd overlap.
+    ax.tick_params(labelsize=FONT_SIZE, pad=1)
+    ax.text(0.01, 0.97, "Simulation", transform=ax.transAxes, fontsize=FONT_SIZE,
+            ha="left", va="top", style="italic")
+    ax.legend(fontsize=FONT_SIZE - 2, frameon=True, framealpha=0.75, edgecolor="none",
+              loc="upper right", ncol=1, handlelength=1.2, labelspacing=0.2, borderpad=0.3)
 
 
 def plot_3d(ax, com_xyz, footsteps):
@@ -155,6 +149,8 @@ def main():
     parser.add_argument("--vx", type=float, default=0.26)
     parser.add_argument("--duration", type=float, default=8.0, help="seconds of sim time to roll out")
     parser.add_argument("--with_3d", action="store_true", help="also save a 3D version")
+    parser.add_argument("--foot_length", type=float, default=FOOT_LENGTH_M, help="meters, physical foot sole")
+    parser.add_argument("--foot_width", type=float, default=FOOT_WIDTH_M, help="meters, physical foot sole")
     parser.add_argument("--out_prefix", required=True)
     args = parser.parse_args()
 
@@ -169,29 +165,23 @@ def main():
     # forward covers meters in x, centimeters in y) -- size the figure to
     # that real aspect ratio instead of a fixed square, or set_aspect("equal")
     # just shrinks the plotted box and leaves most of a square figure blank.
+    # Legend and "Simulation" label are drawn INSIDE the axes (plot_topview),
+    # so no extra margin is needed for them here, unlike the earlier version.
     xs = com_xyz[:, 0]
     ys = np.concatenate([com_xyz[:, 1]] + [[f[2]] for f in footsteps]) if footsteps else com_xyz[:, 1]
     x_span = max(float(xs.max() - xs.min()), 0.2)
     y_span = max(float(ys.max() - ys.min()), 0.2)
-    topview_height = FIG_WIDTH_IN * (y_span / x_span) + 0.8  # + title/legend margin
+    topview_height = min(FIG_WIDTH_IN * (y_span / x_span) + 0.25, FIG_MAX_HEIGHT_IN)
 
     if args.with_3d:
         fig = plt.figure(figsize=(FIG_WIDTH_IN * 2, max(topview_height, FIG_WIDTH_IN)))
         ax1 = fig.add_subplot(1, 2, 1)
         ax2 = fig.add_subplot(1, 2, 2, projection="3d")
-        plot_topview(ax1, com_xyz, footsteps, model)
+        plot_topview(ax1, com_xyz, footsteps, args.foot_length, args.foot_width)
         plot_3d(ax2, com_xyz, footsteps)
     else:
-        fig, ax1 = plt.subplots(figsize=(FIG_WIDTH_IN, topview_height + 0.5))
-        plot_topview(ax1, com_xyz, footsteps, model)
-    # Figure-fraction (not axes-fraction) placement -- see plot_topview's
-    # comment on why axes-fraction broke down for this particular plot.
-    handles, labels = ax1.get_legend_handles_labels()
-    fig.legend(handles, labels, fontsize=FONT_SIZE - 1, frameon=False,
-               loc="upper center", bbox_to_anchor=(0.5, 0.02), ncol=3)
-    # No tight_layout(): it doesn't know about the legend placed outside the
-    # axes and ends up shrinking the axes box into it. bbox_inches="tight"
-    # on save crops to the true rendered extent instead.
+        fig, ax1 = plt.subplots(figsize=(FIG_WIDTH_IN, topview_height))
+        plot_topview(ax1, com_xyz, footsteps, args.foot_length, args.foot_width)
 
     for ext in ("png", "pdf"):
         path = f"{args.out_prefix}.{ext}"
