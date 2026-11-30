@@ -67,18 +67,40 @@ def _sample_command(rng: np.random.Generator, ranges: dict) -> list:
 
 
 def make_envs(model_path: str, onnx_path: str, num_envs: int, seed: int, ranges: dict,
-              symmetric_trained: bool = False):
+              symmetric_trained: bool = False, random_yaw: bool = False):
     rng = np.random.default_rng(seed)
     envs = []
     grid_cols = int(np.ceil(np.sqrt(num_envs)))
+    # All envs share one compiled model (mesh data is read-only) and one
+    # ONNX session (stateless) -- only env 0 actually loads them; see
+    # MJInferBase's shared_model docstring. With the full-res (non-"_train")
+    # meshes, loading N independent copies instead of sharing one can OOM a
+    # 16GB machine well before N=32 (found 2026-11-17).
+    shared_model = None
+    shared_policy = None
     for i in range(num_envs):
-        infer = MjInfer(model_path, onnx_path, standing=False)
+        infer = MjInfer(
+            model_path, onnx_path, standing=False,
+            shared_model=shared_model, shared_policy=shared_policy,
+        )
+        if shared_model is None:
+            shared_model = infer.model
+            shared_policy = infer.policy
         if symmetric_trained:
             infer.policy = SymmetricPolicy(infer.policy, pre_tanh=True)
         mujoco.mj_resetDataKeyframe(infer.model, infer.data, 0)
         row, col = divmod(i, grid_cols)
         infer.data.qpos[0] += col * GRID_SPACING
         infer.data.qpos[1] += row * GRID_SPACING
+        if random_yaw:
+            # Same scheme as joystick.py's reset(): random world-frame yaw
+            # composed onto the home orientation (freejoint quat is always
+            # qpos[3:7], wxyz).
+            yaw_quat = np.zeros(4)
+            mujoco.mju_axisAngle2Quat(yaw_quat, np.array([0.0, 0.0, 1.0]), rng.uniform(-np.pi, np.pi))
+            new_quat = np.zeros(4)
+            mujoco.mju_mulQuat(new_quat, infer.data.qpos[3:7], yaw_quat)
+            infer.data.qpos[3:7] = new_quat
         mujoco.mj_forward(infer.model, infer.data)
         infer.commands = _sample_command(rng, ranges)
         envs.append(infer)

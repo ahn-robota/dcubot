@@ -7,6 +7,8 @@ import time
 import argparse
 import glob
 import os
+import sys
+from pathlib import Path
 from playground.common.onnx_infer import OnnxInfer
 
 from playground.dcubot.mujoco_infer_base import MJInferBase
@@ -14,12 +16,20 @@ from playground.dcubot.symmetry import SymmetricPolicy
 from playground.dcubot.joystick import default_config
 from playground.dcubot import policy_constants
 
+# hardware/joint_log.py is on the Pi-importable side of the repo (pure
+# stdlib) -- reused here so a sim log and a hardware/pi/policy_runner.py
+# log of the same command share one CSV schema, see
+# scripts/analyze_joint_tracking.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hardware"))
+from joint_log import JointLogWriter  # noqa: E402
+
 USE_MOTOR_SPEED_LIMITS = True
 
 
 class MjInfer(MJInferBase):
-    def __init__(self, model_path: str, onnx_model_path: str, standing: bool):
-        super().__init__(model_path)
+    def __init__(self, model_path: str, onnx_model_path: str, standing: bool,
+                 shared_model=None, shared_policy=None):
+        super().__init__(model_path, shared_model=shared_model)
 
         self.standing = standing
         self.head_control_mode = self.standing
@@ -31,8 +41,11 @@ class MjInfer(MJInferBase):
         self.dof_vel_scale = policy_constants.DOF_VEL_SCALE
         self.action_scale = policy_constants.ACTION_SCALE
 
-        self.policy = OnnxInfer(onnx_model_path, awd=True)
+        # shared_policy: see MJInferBase's shared_model docstring -- same
+        # idea, the ONNX session is stateless w.r.t. which env calls it.
+        self.policy = shared_policy if shared_policy is not None else OnnxInfer(onnx_model_path, awd=True)
         self.watch_dir = None
+        self.logger = None  # set from outside (main()) if --log is given
         self.fix_neck = False  # CHANGES #23: policies from long18 on ignore the neck action
         self.neck_index = self.actuator_names.index("neck_pitch")
         # Heading hold (0 = off): with no turn or strafe command, add a yaw
@@ -278,6 +291,14 @@ class MjInfer(MJInferBase):
                         # self.motor_targets[5:9] = head_targets
                         self.data.ctrl = self.motor_targets.copy()
 
+                        if self.logger is not None:
+                            actual = self.get_actuator_joints_qpos(self.data.qpos)
+                            self.logger.log(
+                                target=dict(zip(self.actuator_names, self.motor_targets.tolist())),
+                                actual=dict(zip(self.actuator_names, actual.tolist())),
+                                t=counter * self.sim_dt,
+                            )
+
                     viewer.sync()
 
                     time_until_next_step = self.model.opt.timestep - (
@@ -287,6 +308,9 @@ class MjInfer(MJInferBase):
                         time.sleep(time_until_next_step)
         except KeyboardInterrupt:
             pickle.dump(self.saved_obs, open("mujoco_saved_obs.pkl", "wb"))
+        finally:
+            if self.logger is not None:
+                self.logger.close()
 
 
 if __name__ == "__main__":
@@ -325,6 +349,12 @@ if __name__ == "__main__":
         help="policy was trained with runner.py --symmetric_policy: rebuild it exactly",
     )
     parser.add_argument(
+        "--log", default=None,
+        help="CSV path: log every actuator's target/actual position (rad) each "
+        "control tick, same schema as hardware/pi/policy_runner.py's --log -- "
+        "see scripts/analyze_joint_tracking.py",
+    )
+    parser.add_argument(
         "--heading_hold", type=float, default=0.0, metavar="K",
         help="hold the heading while no turn command is given: yaw command = "
         "K * heading error (rad/s per rad), clipped to the turn range; 0 = off",
@@ -351,6 +381,8 @@ if __name__ == "__main__":
             time.sleep(10)
     mjinfer = MjInfer(args.model_path, onnx_path, args.standing)
     mjinfer.watch_dir = args.watch_dir
+    if args.log:
+        mjinfer.logger = JointLogWriter(args.log, mjinfer.actuator_names)
     mjinfer.heading_gain = args.heading_hold
     mjinfer.fix_neck = args.fix_neck
     if args.symmetric or args.symmetric_trained:

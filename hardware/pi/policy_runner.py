@@ -35,6 +35,9 @@ from hw_config import load as load_hw_config  # noqa: E402
 from protocol import DEFAULT_PORT, FAULT_COMMS_ERROR, make_telemetry, pack, unpack  # noqa: E402
 from safety import TorqueGate, load_home_ctrl, load_joint_limits  # noqa: E402
 from sensors import MockSensors, RealSensors  # noqa: E402
+from joint_log import JointLogWriter  # noqa: E402
+
+LOG_EXTRA_FIELDS = ("servo_read_ms", "infer_ms", "write_ms", "step_ms")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
@@ -100,6 +103,10 @@ class PolicyRunner:
 
         self._reset_history()
         self.gate = TorqueGate()
+        self.logger = (
+            JointLogWriter(args.log, self.joint_names, extra_fields=LOG_EXTRA_FIELDS)
+            if args.log else None
+        )
 
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", args.port))
@@ -215,12 +222,14 @@ class PolicyRunner:
             self.gate.fault = FAULT_COMMS_ERROR
 
     def _step(self):
+        step_t0 = time.time()
         try:
             quat, gyro, accel, joint_pos, joint_vel, foot_contact, servo_read_ms = self.sensors.read()
         except Exception as e:
             self._on_comms_error(e)
             return
         self._consecutive_errors = 0
+        log_target, infer_ms, write_ms = None, None, None
 
         with self._lock:
             last_cmd = self._last_cmd
@@ -257,11 +266,16 @@ class PolicyRunner:
                 # from "...and also run ONNX inference every tick" -- see
                 # docs/HARDWARE_SETUP.md's investigation. No policy, no
                 # obs/action bookkeeping, just hold the home pose.
-                self.sensors.write_targets(dict(zip(self.joint_names, self.default_actuator.tolist())))
+                log_target = dict(zip(self.joint_names, self.default_actuator.tolist()))
+                t_w0 = time.time()
+                self.sensors.write_targets(log_target)
+                write_ms = (time.time() - t_w0) * 1000.0
             elif self.gate.enabled:
                 command = self._policy_command()
                 obs = self._build_obs(gyro, accel, joint_pos, joint_vel, foot_contact, command)
+                t_i0 = time.time()
                 action = self.policy.infer(obs)
+                infer_ms = (time.time() - t_i0) * 1000.0
 
                 self.last_last_last_action = self.last_last_action.copy()
                 self.last_last_action = self.last_action.copy()
@@ -281,11 +295,24 @@ class PolicyRunner:
                 self.motor_targets = motor_targets
                 self.prev_motor_targets = motor_targets.copy()
 
-                self.sensors.write_targets(dict(zip(self.joint_names, motor_targets.tolist())))
+                log_target = dict(zip(self.joint_names, motor_targets.tolist()))
+                t_w0 = time.time()
+                self.sensors.write_targets(log_target)
+                write_ms = (time.time() - t_w0) * 1000.0
         except Exception as e:
             self._on_comms_error(e)
             return
         self._consecutive_errors = 0
+
+        if self.gate.enabled and self.logger is not None and log_target is not None:
+            self.logger.log(
+                target=log_target,
+                actual=joint_pos,
+                servo_read_ms=round(servo_read_ms, 3),
+                infer_ms=round(infer_ms, 3) if infer_ms is not None else "",
+                write_ms=round(write_ms, 3) if write_ms is not None else "",
+                step_ms=round((time.time() - step_t0) * 1000.0, 3),
+            )
 
         hold_ms = (time.time() - last_cmd_recv_t) * 1000.0 if last_cmd_recv_t is not None else None
         self._seq += 1
@@ -326,26 +353,30 @@ class PolicyRunner:
         last_loop_t = time.time()
         last_print = time.time()
 
-        while True:
-            loop_start = time.time()
-            dt = loop_start - last_loop_t
-            hz_window.append(dt)
-            hz_window = hz_window[-50:]
-            last_loop_t = loop_start
-            mean_dt = sum(hz_window) / len(hz_window) if hz_window else 0.0
-            self._loop_hz = 1.0 / mean_dt if mean_dt > 0 else 0.0
+        try:
+            while True:
+                loop_start = time.time()
+                dt = loop_start - last_loop_t
+                hz_window.append(dt)
+                hz_window = hz_window[-50:]
+                last_loop_t = loop_start
+                mean_dt = sum(hz_window) / len(hz_window) if hz_window else 0.0
+                self._loop_hz = 1.0 / mean_dt if mean_dt > 0 else 0.0
 
-            self._step()
+                self._step()
 
-            if time.time() - last_print > 1.0:
-                print(
-                    f"loop_hz={self._loop_hz:.1f} torque_enabled={self.gate.enabled} "
-                    f"fault={self.gate.fault} velocity_command={[round(v, 3) for v in self.velocity_command]}"
-                )
-                last_print = time.time()
+                if time.time() - last_print > 1.0:
+                    print(
+                        f"loop_hz={self._loop_hz:.1f} torque_enabled={self.gate.enabled} "
+                        f"fault={self.gate.fault} velocity_command={[round(v, 3) for v in self.velocity_command]}"
+                    )
+                    last_print = time.time()
 
-            elapsed = time.time() - loop_start
-            time.sleep(max(0.0, period - elapsed))
+                elapsed = time.time() - loop_start
+                time.sleep(max(0.0, period - elapsed))
+        finally:
+            if self.logger is not None:
+                self.logger.close()
 
 
 def build_arg_parser():
@@ -378,6 +409,12 @@ def build_arg_parser():
     parser.add_argument("--vx", type=float, default=0.0, help="local fallback forward command, m/s")
     parser.add_argument("--vy", type=float, default=0.0, help="local fallback strafe command, m/s")
     parser.add_argument("--wz", type=float, default=0.0, help="local fallback turn command, rad/s")
+    parser.add_argument(
+        "--log", default=None,
+        help="CSV path: log every joint's target/actual position (rad) plus "
+        "per-tick timing (servo_read_ms/infer_ms/write_ms/step_ms) while torque "
+        "is on -- see hardware/joint_log.py and scripts/analyze_joint_tracking.py",
+    )
     return parser
 
 

@@ -5,12 +5,23 @@ from playground.dcubot import base
 
 
 class MJInferBase:
-    def __init__(self, model_path):
-
-        self.model = mujoco.MjModel.from_xml_string(
-            epath.Path(model_path).read_text(), assets=base.get_assets(lowpoly="_train" in str(model_path))
-        )
-        print(model_path)
+    def __init__(self, model_path, shared_model=None):
+        """shared_model: reuse an already-compiled MjModel instead of
+        recompiling model_path from scratch -- the model (incl. all mesh
+        geometry) is read-only/shared-safe, only MjData (the per-instance
+        dynamic state built below) needs to be separate. Lets callers that
+        spin up many simultaneous instances (e.g. scripts/render_checkpoints.py's
+        make_envs) avoid loading N independent copies of the robot's mesh
+        data, which with the full-res (non-"_train") meshes is large enough
+        per copy that e.g. 32 copies can OOM a 16GB machine (found
+        2026-11-17 trying to view 32 full-res envs at once)."""
+        if shared_model is not None:
+            self.model = shared_model
+        else:
+            self.model = mujoco.MjModel.from_xml_string(
+                epath.Path(model_path).read_text(), assets=base.get_assets(lowpoly="_train" in str(model_path))
+            )
+            print(model_path)
 
         self.sim_dt = 0.002
         self.decimation = 10
