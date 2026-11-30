@@ -30,7 +30,8 @@ def load_csv(path):
 
 def plot(steps, cols, out_prefix):
     plt.rcParams.update({"font.size": FONT_SIZE})
-    term_tags = sorted(k for k in cols if k.startswith(REWARD_TERM_PREFIX))
+    # per-term means only: the exporter also writes a <term>_std column for each term
+    term_tags = sorted(k for k in cols if k.startswith(REWARD_TERM_PREFIX) and not k.endswith("_std"))
     n_rows = 2 + (1 if term_tags else 0)
     fig, axes = plt.subplots(n_rows, 1, figsize=(FIG_WIDTH_IN, 2.0 * n_rows), sharex=True)
 
