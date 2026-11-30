@@ -18,6 +18,8 @@ FONT_SIZE = 9
 DPI = 300
 LINESTYLES = ["-", "--", "-.", ":"]
 REWARD_TERM_PREFIX = "eval/episode_reward/"
+# terms left out of the per-term panel: feet_air_time stays ~0 for the whole run (flat line on the axis)
+EXCLUDED_TERMS = {"feet_air_time"}
 
 
 def load_csv(path):
@@ -31,7 +33,8 @@ def load_csv(path):
 def plot(steps, cols, out_prefix):
     plt.rcParams.update({"font.size": FONT_SIZE})
     # per-term means only: the exporter also writes a <term>_std column for each term
-    term_tags = sorted(k for k in cols if k.startswith(REWARD_TERM_PREFIX) and not k.endswith("_std"))
+    term_tags = sorted(k for k in cols if k.startswith(REWARD_TERM_PREFIX) and not k.endswith("_std")
+                       and k[len(REWARD_TERM_PREFIX):] not in EXCLUDED_TERMS)
     n_rows = 2 + (1 if term_tags else 0)
     fig, axes = plt.subplots(n_rows, 1, figsize=(FIG_WIDTH_IN, 2.0 * n_rows), sharex=True)
 
@@ -56,7 +59,8 @@ def plot(steps, cols, out_prefix):
             label = tag[len(REWARD_TERM_PREFIX):]
             ax.plot(steps, cols[tag], label=label, linestyle=LINESTYLES[i % len(LINESTYLES)], linewidth=1.0)
         ax.set_ylabel("reward term", fontsize=FONT_SIZE)
-        ax.legend(fontsize=FONT_SIZE - 2, ncol=2, frameon=False)
+        # below the x axis label, so it never covers the curves
+        ax.legend(fontsize=FONT_SIZE - 2, ncol=2, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.38))
 
     for a in axes:
         a.tick_params(labelsize=FONT_SIZE)
@@ -65,7 +69,7 @@ def plot(steps, cols, out_prefix):
 
     for ext in ("png", "pdf"):
         path = f"{out_prefix}.{ext}"
-        fig.savefig(path, dpi=DPI)
+        fig.savefig(path, dpi=DPI, bbox_inches="tight")
         print(f"saved: {path}")
     plt.close(fig)
 
