@@ -53,6 +53,12 @@ def load_log(path):
     out = {}
     for key in rows[0].keys():
         out[key] = np.array([float(r[key]) if r[key] != "" else np.nan for r in rows])
+    # Real logs: "t" is wall-clock-since-policy_runner.py-started (torque
+    # may have been requested long after process start). Sim logs: "t" is
+    # sim-time-since-viewer-started, already ~0 at row 0. Normalize both to
+    # start at 0 so --trim_start/--window_start mean the same thing (seconds
+    # into THIS log) regardless of which side produced it.
+    out["t"] = out["t"] - out["t"][0]
     return out
 
 
@@ -74,13 +80,13 @@ def rmse_deg(target, actual):
     return float(np.sqrt(np.mean((np.degrees(actual - target)) ** 2)))
 
 
-def trim(data, trim_start):
-    mask = data["t"] >= trim_start
+def window(data, start, length):
+    mask = (data["t"] >= start) & (data["t"] <= start + length)
     return {k: v[mask] for k, v in data.items()}
 
 
-def summarize(real, joints, trim_start):
-    real_t = trim(real, trim_start)
+def summarize(real, joints, window_start, window_len):
+    real_t = window(real, window_start, window_len)
     rows = []
     for name in joints:
         target, actual = real_t[f"{name}_target"], real_t[f"{name}_actual"]
@@ -120,27 +126,35 @@ def print_and_save_table(rows, loop, out_prefix):
     print(f"\nsaved: {path}")
 
 
-def plot_overlay(sim, real, joints, window_start, window_len, out_prefix):
+def plot_overlay(sim, real, joints, real_window_start, real_window_len,
+                  sim_window_start, sim_window_len, out_prefix):
+    """Real and sim are independent recordings of the same command, not
+    phase-locked -- each gets its own window (real's gait phase at
+    real_window_start has no relation to sim's at sim_window_start). The
+    plot shares one x-axis in "seconds into this joint's own window" so
+    gait-cycle shape/amplitude are comparable even though the two curves
+    aren't at the same calendar time."""
     plt.rcParams.update({"font.size": FONT_SIZE})
     fig, axes = plt.subplots(
-        len(joints), 1, figsize=(FIG_WIDTH_IN, 1.5 * len(joints)), sharex=True
+        len(joints), 1, figsize=(FIG_WIDTH_IN, 1.6 * len(joints) + 0.4), sharex=True
     )
     axes = np.atleast_1d(axes)
 
-    for ax, name in zip(axes, joints):
-        sim_mask = (sim["t"] >= window_start) & (sim["t"] <= window_start + window_len)
-        real_mask = (real["t"] >= window_start) & (real["t"] <= window_start + window_len)
-        t0 = window_start
+    sim_w = window(sim, sim_window_start, sim_window_len)
+    real_w = window(real, real_window_start, real_window_len)
 
-        ax.plot(real["t"][real_mask] - t0, np.degrees(real[f"{name}_target"][real_mask]), **STYLES["target"])
-        ax.plot(real["t"][real_mask] - t0, np.degrees(real[f"{name}_actual"][real_mask]), **STYLES["real"])
-        ax.plot(sim["t"][sim_mask] - t0, np.degrees(sim[f"{name}_actual"][sim_mask]), **STYLES["sim"])
+    for ax, name in zip(axes, joints):
+        ax.plot(real_w["t"] - real_window_start, np.degrees(real_w[f"{name}_target"]), **STYLES["target"])
+        ax.plot(real_w["t"] - real_window_start, np.degrees(real_w[f"{name}_actual"]), **STYLES["real"])
+        ax.plot(sim_w["t"] - sim_window_start, np.degrees(sim_w[f"{name}_actual"]), **STYLES["sim"])
         ax.set_ylabel(f"{name}\n(deg)", fontsize=FONT_SIZE)
         ax.tick_params(labelsize=FONT_SIZE)
 
-    axes[-1].set_xlabel("time (s)", fontsize=FONT_SIZE)
-    axes[0].legend(fontsize=FONT_SIZE - 1, loc="upper right", ncol=3, frameon=False)
-    fig.tight_layout()
+    axes[-1].set_xlabel("time into window (s)", fontsize=FONT_SIZE)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=FONT_SIZE - 1, loc="upper center",
+               bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
 
     for ext in ("png", "pdf"):
         path = f"{out_prefix}.{ext}"
@@ -154,19 +168,34 @@ def main():
     parser.add_argument("--sim", required=True, help="sim log CSV (mujoco_infer.py --log)")
     parser.add_argument("--real", required=True, help="real log CSV (policy_runner.py --log)")
     parser.add_argument("--joints", nargs="+", default=DEFAULT_JOINTS)
-    parser.add_argument("--trim_start", type=float, default=1.0,
-                         help="seconds to drop from the start (torque-on transient) before computing RMSE/phase lag")
-    parser.add_argument("--window_start", type=float, default=3.0, help="overlay figure window start, s")
-    parser.add_argument("--window_len", type=float, default=3.0, help="overlay figure window length, s")
+    parser.add_argument(
+        "--real_window_start", type=float, required=True,
+        help="seconds into the real log where it's actively walking (not standing/transient) -- "
+        "e.g. scan for the window with the largest target-column oscillation amplitude; used for "
+        "BOTH the RMSE/phase-lag table and the overlay plot",
+    )
+    parser.add_argument("--real_window_len", type=float, default=3.0)
+    parser.add_argument(
+        "--sim_window_start", type=float, default=1.0,
+        help="seconds into the sim log, after its startup transient -- sim and real are "
+        "independent recordings of the same command, not phase-locked, so this does not "
+        "need to match --real_window_start",
+    )
+    parser.add_argument("--sim_window_len", type=float, default=3.0)
     parser.add_argument("--out_prefix", required=True)
     args = parser.parse_args()
 
     sim = load_log(args.sim)
     real = load_log(args.real)
 
-    rows, loop = summarize(real, args.joints, args.trim_start)
+    rows, loop = summarize(real, args.joints, args.real_window_start, args.real_window_len)
     print_and_save_table(rows, loop, args.out_prefix)
-    plot_overlay(sim, real, args.joints, args.window_start, args.window_len, args.out_prefix)
+    plot_overlay(
+        sim, real, args.joints,
+        args.real_window_start, args.real_window_len,
+        args.sim_window_start, args.sim_window_len,
+        args.out_prefix,
+    )
 
 
 if __name__ == "__main__":

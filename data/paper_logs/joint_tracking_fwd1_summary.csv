@@ -1,0 +1,10 @@
+joint,rmse_deg,phase_lag_ms
+left_hip_pitch,3.52,130.2
+left_knee,3.0,130.2
+left_ankle,2.1,108.5
+
+loop_stage,mean_ms,max_ms
+servo_read_ms,8.67,10.34
+infer_ms,2.48,2.95
+write_ms,1.1,1.56
+step_ms,20.72,22.69
