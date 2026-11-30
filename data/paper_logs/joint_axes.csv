@@ -1,0 +1,14 @@
+joint,axis_x,axis_y,axis_z,range_deg_lo,range_deg_hi,servo_id,hw_invert
+left_hip_yaw,-0.0,-0.0,-1.0,-1.0,4.0,20,True
+left_hip_roll,1.0,-0.0,0.0,-15.0,15.0,21,True
+left_hip_pitch,0.0,-1.0,-0.0,-30.0,30.0,22,False
+left_knee,-0.0,-1.0,-0.0,-45.0,30.0,23,False
+left_ankle,0.0,-1.0,-0.0,-45.0,40.0,24,False
+right_hip_yaw,0.0,0.0,1.0,-1.0,4.0,10,False
+right_hip_roll,-1.0,0.0,0.0,-15.0,15.0,11,False
+right_hip_pitch,0.0,-1.0,0.0,-30.0,30.0,12,False
+right_knee,0.0,-1.0,-0.0,-45.0,30.0,13,False
+right_ankle,-0.0,-1.0,-0.0,-45.0,40.0,14,False
+neck_pitch,-0.0,-1.0,-0.0,-90.0,45.0,30,False
+head_pitch,-0.0,-1.0,-0.0,-90.0,90.0,31,False
+head_yaw,-0.0,0.0,-1.0,-90.0,90.0,32,True
