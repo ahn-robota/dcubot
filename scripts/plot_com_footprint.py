@@ -29,6 +29,7 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from matplotlib.transforms import Affine2D
@@ -41,13 +42,15 @@ from playground.dcubot import mujoco_infer
 from playground.dcubot.mujoco_infer import MjInfer
 from playground.dcubot.symmetry import SymmetricPolicy
 
-FIG_WIDTH_IN = 3.15  # 8cm
-FIG_MAX_HEIGHT_IN = 1.18  # 3cm
+FIG_WIDTH_IN = 2.99  # tuned so bbox_inches="tight" lands the saved PNG at 8cm wide
+FIG_MAX_HEIGHT_IN = 1.5  # leaves room for the legend row above the plot
 FONT_SIZE = 9
 DPI = 300
+FOOT_LINEWIDTH = 0.6  # thin edge
+FOOT_FILL_ALPHA = 0.3  # light fill, so overlapping footsteps stay distinguishable
 FOOT_STYLE = {
-    "left": dict(edgecolor="tab:red", facecolor="none", linewidth=1.0),
-    "right": dict(edgecolor="tab:blue", facecolor="none", linewidth=1.0),
+    "left": dict(edgecolor="tab:red", facecolor=mcolors.to_rgba("tab:red", FOOT_FILL_ALPHA), linewidth=FOOT_LINEWIDTH),
+    "right": dict(edgecolor="tab:blue", facecolor=mcolors.to_rgba("tab:blue", FOOT_FILL_ALPHA), linewidth=FOOT_LINEWIDTH),
 }
 # User-measured physical foot sole dimensions (length x width), NOT the
 # collision geom's AABB -- that gave ~55x48mm, because the geom's local
@@ -124,10 +127,11 @@ def plot_topview(ax, com_xyz, footsteps, foot_length, foot_width):
     ax.set_ylabel("y (m)", fontsize=FONT_SIZE, labelpad=1)
     ax.set_aspect("equal")
     ax.tick_params(labelsize=FONT_SIZE, pad=1)
-    ax.text(0.01, 0.97, "Simulation", transform=ax.transAxes, fontsize=FONT_SIZE,
-            ha="left", va="top", style="italic")
-    ax.legend(fontsize=FONT_SIZE - 2, frameon=True, framealpha=0.75, edgecolor="none",
-              loc="upper right", ncol=1, handlelength=1.2, labelspacing=0.2, borderpad=0.3)
+    # Legend and the "Simulation" label are added by main() via fig.legend()/
+    # fig.text(), in a top strip reserved with subplots_adjust() -- same
+    # reasoning as scripts/analyze_joint_tracking.py: placing them outside
+    # the axes but INSIDE the nominal figsize keeps bbox_inches="tight"
+    # from growing the saved canvas past the paper's size budget.
 
 
 def plot_3d(ax, com_xyz, footsteps):
@@ -171,7 +175,9 @@ def main():
     ys = np.concatenate([com_xyz[:, 1]] + [[f[2]] for f in footsteps]) if footsteps else com_xyz[:, 1]
     x_span = max(float(xs.max() - xs.min()), 0.2)
     y_span = max(float(ys.max() - ys.min()), 0.2)
-    topview_height = min(FIG_WIDTH_IN * (y_span / x_span) + 0.25, FIG_MAX_HEIGHT_IN)
+    # +0.45in reserves the top strip the legend/label row goes in (see
+    # plot_topview's comment) -- not part of the equal-aspect plot itself.
+    topview_height = min(FIG_WIDTH_IN * (y_span / x_span) + 0.45, FIG_MAX_HEIGHT_IN)
 
     if args.with_3d:
         fig = plt.figure(figsize=(FIG_WIDTH_IN * 2, max(topview_height, FIG_WIDTH_IN)))
@@ -182,6 +188,14 @@ def main():
     else:
         fig, ax1 = plt.subplots(figsize=(FIG_WIDTH_IN, topview_height))
         plot_topview(ax1, com_xyz, footsteps, args.foot_length, args.foot_width)
+
+    # One row above the plot: "Simulation" at the left, target/left/right
+    # legend at the right -- both inside the reserved top strip (see above).
+    fig.subplots_adjust(top=1 - 0.4 / topview_height)
+    handles, labels = ax1.get_legend_handles_labels()
+    fig.text(0.02, 0.99, "Simulation", fontsize=FONT_SIZE, ha="left", va="top", style="italic")
+    fig.legend(handles, labels, fontsize=FONT_SIZE - 1, frameon=False,
+               loc="upper right", bbox_to_anchor=(0.99, 1.0), ncol=3, handlelength=1.3, columnspacing=0.8)
 
     for ext in ("png", "pdf"):
         path = f"{args.out_prefix}.{ext}"

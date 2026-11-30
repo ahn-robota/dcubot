@@ -4,10 +4,8 @@ stacked vertically. No sim overlay -- sim and real are separate
 episodes/recordings with unrelated gait phase, so a sim line on the same
 time axis as a specific real episode doesn't mean anything (see
 scripts/compute_tracking_summary.py for the sim-vs-real NUMBERS, which
-don't have this problem since each side gets its own window).
-
-Uses scripts/tracking_metrics.py for RMSE/phase-lag so the numbers
-annotated on this figure can't drift from the paper's summary table.
+live in the paper's table, not on this figure, to avoid two slightly
+different-looking RMSE/lag figures for the same thing).
 
 Usage:
     uv run python scripts/analyze_joint_tracking.py \
@@ -21,19 +19,25 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from tracking_metrics import load_log, window, joint_metrics
+from tracking_metrics import load_log, window
 
 DEFAULT_JOINTS = ["left_hip_pitch", "left_knee", "left_ankle"]
+SHORT_LABEL = {"hip_pitch": "Hip", "knee": "Knee", "ankle": "Ankle"}
 
-# 2-column paper, ~8cm-wide, <=5cm-tall 3-panel figure.
-FIG_WIDTH_IN = 3.15  # 8cm
-FIG_HEIGHT_IN = 1.64  # bbox_inches="tight" adds padding (labels/legend); tuned so the saved PNG lands at <=5cm
+# 2-column paper, 8cm wide x 5cm tall, all 3 panels.
+FIG_WIDTH_IN = 3.34  # tuned so bbox_inches="tight" lands the saved PNG at 8cm wide
+FIG_HEIGHT_IN = 1.68  # tuned so bbox_inches="tight" lands the saved PNG at 5cm tall
 FONT_SIZE = 8
 DPI = 300
 STYLES = {
     "target": dict(linestyle="-", color="black", linewidth=1.0, label="target"),
     "real": dict(linestyle="--", color="tab:red", linewidth=1.0, label="real"),
 }
+
+
+def short_label(joint_name):
+    base = joint_name.replace("left_", "").replace("right_", "")
+    return SHORT_LABEL.get(base, base)
 
 
 def plot_overlay(real, joints, window_start, window_len, out_prefix):
@@ -46,23 +50,23 @@ def plot_overlay(real, joints, window_start, window_len, out_prefix):
     for ax, name in zip(axes, joints):
         ax.plot(t, np.degrees(real_w[f"{name}_target"]), **STYLES["target"])
         ax.plot(t, np.degrees(real_w[f"{name}_actual"]), **STYLES["real"])
-        ax.set_ylabel(name, fontsize=FONT_SIZE)
+        ax.set_ylabel(short_label(name), fontsize=FONT_SIZE)
         ax.tick_params(labelsize=FONT_SIZE, pad=1)
 
-        m = joint_metrics(real_w, name)
-        ax.text(
-            0.98, 0.92, f"RMSE {m['rmse_deg']:.1f}°, lag {m['phase_lag_ms']:.0f}ms",
-            transform=ax.transAxes, fontsize=FONT_SIZE - 2, ha="right", va="top",
-            bbox=dict(facecolor="white", alpha=0.75, edgecolor="none", pad=1.2),
-        )
-
     axes[-1].set_xlabel("time (s)", fontsize=FONT_SIZE)
-    # Inside the top panel, not fig.legend() above the figure -- the latter
-    # sits outside the nominal figsize, and bbox_inches="tight" then grows
-    # the saved canvas to include it, busting the paper's height budget.
-    axes[0].legend(fontsize=FONT_SIZE - 2, loc="lower left", ncol=2, frameon=True,
-                   framealpha=0.75, edgecolor="none", handlelength=1.2,
-                   labelspacing=0.2, borderpad=0.3, columnspacing=0.8)
+    # One shared axis title instead of each panel repeating "left_hip_pitch"
+    # etc. in full -- that's what was colliding with the tick labels.
+    fig.supylabel("Joint angle (deg)", fontsize=FONT_SIZE)
+
+    # Reserve a top strip via subplots_adjust (not tight_layout, which
+    # doesn't know about fig.legend()) so the legend sits INSIDE the
+    # nominal figsize instead of above it -- bbox_inches="tight" then has
+    # nothing outside the canvas to grow into, keeping the saved size at
+    # the paper's 8x5cm budget.
+    fig.subplots_adjust(top=0.80, left=0.22, hspace=0.25)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=FONT_SIZE, loc="upper center",
+               bbox_to_anchor=(0.58, 1.0), ncol=2, frameon=False)
 
     for ext in ("png", "pdf"):
         path = f"{out_prefix}.{ext}"
